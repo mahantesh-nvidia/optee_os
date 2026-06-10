@@ -8,6 +8,8 @@ $(call force,CFG_GENERIC_BOOT,y)
 ifeq ($(CFG_CORE_SEL2_SPMC),y)
 $(call force,CFG_GIC,n)
 $(call force,CFG_ARM_GICV3,n)
+# Hafnium SPMC: FFA console allows logging before PL011 MMIO is mapped.
+CFG_FFA_CONSOLE ?= y
 else
 $(call force,CFG_GIC,y)
 $(call force,CFG_ARM_GICV3,y)

@@ -92,7 +92,13 @@ void plat_console_init(void)
 	register_serial_console(&console_data.chip);
 }
 
-#if (defined(CFG_GIC) || defined(CFG_CORE_HAFNIUM_INTC)) && \
+/*
+ * PL011 RX interrupt must be wired through a native GIC chip. With
+ * CFG_CORE_HAFNIUM_INTC (S-EL2 SPMC), interrupt_get_main_chip() is HFIC,
+ * which only supports Hafnium virtual INTIDs — not physical UART SPIs.
+ * CFG_FFA_CONSOLE also skips this block because that path uses FFA for output.
+ */
+#if defined(CFG_GIC) && \
 	defined(IT_CONSOLE_UART) && \
 	!(defined(CFG_WITH_ARM_TRUSTED_FW) && defined(CFG_ARM_GICV2)) && \
 	!defined(CFG_SEMIHOSTING_CONSOLE) && \

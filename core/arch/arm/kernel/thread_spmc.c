@@ -2793,7 +2793,14 @@ struct mobj_ffa *thread_spmc_populate_mobj_from_rx(uint64_t cookie,
 		retrieve_desc.flags = FFA_MEMORY_REGION_TRANSACTION_TYPE_LEND;
 	retrieve_desc.flags |= FFA_MEMORY_REGION_FLAG_ANY_ALIGNMENT;
 	retrieve_desc.global_handle = cookie;
-	retrieve_desc.sender_id = thread_get_tsd()->rpc_target_info;
+	/*
+	 * rpc_target_info is swap_src_dst(FFA direct msg src/dst). The memory
+	 * lender for NW shared buffers is the NW endpoint in the original
+	 * direct message (get_sender_id), not the low 16 bits of the swapped
+	 * value (OP-TEE SP id).
+	 */
+	retrieve_desc.sender_id = get_sender_id(swap_src_dst(
+		thread_get_tsd()->rpc_target_info));
 	retrieve_desc.mem_reg_attr = FFA_NORMAL_MEM_REG_ATTR;
 
 	/*
@@ -2812,25 +2819,34 @@ struct mobj_ffa *thread_spmc_populate_mobj_from_rx(uint64_t cookie,
 	 * ffa_address_range.
 	 */
 	if (!IS_ALIGNED_WITH_TYPE(frag_len, struct ffa_address_range) ||
-	    !IS_ALIGNED_WITH_TYPE(tot_len, struct ffa_address_range))
+	    !IS_ALIGNED_WITH_TYPE(tot_len, struct ffa_address_range)) {
+		EMSG("Bad retrieve len frag %#"PRIx32" tot %#"PRIx32" cookie %#"PRIx64,
+		     frag_len, tot_len, cookie);
 		goto out;
+	}
 	mem_acc = (void *)((vaddr_t)buf + retrieve_desc.mem_access_offs);
 	/*
 	 * We assume struct ffa_mem_region is well aligned.
 	 */
 	offs = READ_ONCE(mem_acc->region_offs);
-	if (!IS_ALIGNED_WITH_TYPE(offs, struct ffa_mem_region))
+	if (!IS_ALIGNED_WITH_TYPE(offs, struct ffa_mem_region)) {
+		EMSG("Bad retrieve region_offs %#"PRIx32" cookie %#"PRIx64,
+		     offs, cookie);
 		goto out;
+	}
 	descr = (struct ffa_mem_region *)((vaddr_t)buf + offs);
 
 	total_page_count = READ_ONCE(descr->total_page_count);
 	mf = mobj_ffa_spmc_new(cookie, total_page_count, use_case);
-	if (!mf)
+	if (!mf) {
+		EMSG("Failed to create mobj for cookie %#"PRIx64, cookie);
 		goto out;
+	}
 
 	if (set_pages(mf, cookie, buf, descr->address_range_array,
 		      READ_ONCE(descr->address_range_count), total_page_count,
 		      tot_len, frag_len)) {
+		EMSG("Failed to map pages for cookie %#"PRIx64, cookie);
 		mobj_ffa_spmc_delete(mf);
 		goto out;
 	}

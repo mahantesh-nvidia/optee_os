@@ -21,6 +21,8 @@
 #include <tee/entry_std.h>
 #include <tee/tee_cryp_utl.h>
 #include <tee/uuid.h>
+#include <trace.h>
+#include <types_ext.h>
 #include <util.h>
 
 #ifdef CFG_CORE_FFA
@@ -267,11 +269,11 @@ static void cleanup_shm_refs(const uint64_t *saved_attr,
 	size_t n;
 
 	for (n = 0; n < MIN((unsigned int)TEE_NUM_PARAMS, num_params); n++) {
-		switch (saved_attr[n]) {
+		switch (saved_attr[n] & OPTEE_MSG_ATTR_TYPE_MASK) {
 		case OPTEE_MSG_ATTR_TYPE_TMEM_INPUT:
 		case OPTEE_MSG_ATTR_TYPE_TMEM_OUTPUT:
 		case OPTEE_MSG_ATTR_TYPE_TMEM_INOUT:
-#ifdef CFG_CORE_DYN_SHM
+#if defined(CFG_CORE_DYN_SHM) || defined(CFG_CORE_FFA)
 		case OPTEE_MSG_ATTR_TYPE_RMEM_INPUT:
 		case OPTEE_MSG_ATTR_TYPE_RMEM_OUTPUT:
 		case OPTEE_MSG_ATTR_TYPE_RMEM_INOUT:
@@ -374,19 +376,29 @@ static void entry_open_session(struct optee_msg_arg *arg, uint32_t num_params)
 
 	res = get_open_session_meta(num_params, arg->params, &num_meta, &uuid,
 				    &clnt_id);
-	if (res != TEE_SUCCESS)
+	if (res != TEE_SUCCESS) {
+		EMSG("OpenSession: bad meta/params num_params=%"PRIu32" res %#"PRIx32,
+		     num_params, res);
 		goto out;
+	}
 
 	res = copy_in_params(arg->params + num_meta, num_params - num_meta,
 			     &param, saved_attr);
-	if (res != TEE_SUCCESS)
+	if (res != TEE_SUCCESS) {
+		EMSG("OpenSession: copy_in_params failed res %#"PRIx32" TA %pUl",
+		     res, (void *)&uuid);
 		goto cleanup_shm_refs;
+	}
 
 	res = tee_ta_open_session(&err_orig, &sess_id, &tee_open_sessions,
 				  &uuid, &clnt_id, TEE_TIMEOUT_INFINITE,
 				  &param);
-	if (res)
+	if (res) {
+		/* tee_ta_open_session() already EMSGs; log origin for NW diagnosis */
+		IMSG("OpenSession: origin=%"PRIu32" TA %pUl", err_orig,
+		     (void *)&uuid);
 		sess_id = 0;
+	}
 	copy_out_param(&param, num_params - num_meta, arg->params + num_meta,
 		       saved_attr);
 

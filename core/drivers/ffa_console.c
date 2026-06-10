@@ -6,6 +6,7 @@
 #include <compiler.h>
 #include <console.h>
 #include <ffa.h>
+#include <printk.h>
 #include <string.h>
 #include <drivers/serial.h>
 #include <drivers/ffa_console.h>
@@ -114,6 +115,67 @@ void ffa_console_init(void)
 
 	register_serial_console(&ffa_console.chip);
 }
+
+#if defined(CFG_CORE_SEL2_SPMC)
+/*
+ * Earliest SPMC-visible log: HVC FFA_CONSOLE_LOG_* before daifclr /
+ * console_init. Requires SP EL1 stack (after set_sp in entry_a64.S).
+ * Message kept short so it fits FFA_CONSOLE_LOG_32 max length too.
+ */
+void ffa_console_early_spmc_ping(void)
+{
+	struct thread_smc_args args = { };
+	static const char msg[] = "OP-TEE: SPMC early\n";
+	size_t len = sizeof(msg) - 1;
+	size_t reg_size = sizeof(uint64_t);
+
+	if (ffa_feature_console_64bit()) {
+		if (len > FFA_CONSOLE_LOG_64_V1_1_MAX_MSG_LEN)
+			len = FFA_CONSOLE_LOG_64_V1_1_MAX_MSG_LEN;
+		args.a0 = FFA_CONSOLE_LOG_64;
+		reg_size = sizeof(uint64_t);
+	} else {
+		if (len > FFA_CONSOLE_LOG_32_MAX_MSG_LEN)
+			len = FFA_CONSOLE_LOG_32_MAX_MSG_LEN;
+		args.a0 = FFA_CONSOLE_LOG_32;
+		reg_size = sizeof(uint32_t);
+	}
+
+	copy_buf_to_args(&args, msg, len, reg_size);
+	thread_smccc(&args);
+}
+
+void ffa_console_early_vbar(unsigned long vbar)
+{
+	struct thread_smc_args args = { };
+	char buf[FFA_CONSOLE_LOG_64_V1_1_MAX_MSG_LEN];
+	int n = 0;
+	size_t len = 0;
+	size_t reg_size = sizeof(uint64_t);
+
+	n = snprintk(buf, sizeof(buf), "OP-TEE: VBAR=%lx\n", vbar);
+	if (n < 0)
+		return;
+	len = (size_t)n;
+	if (len > sizeof(buf))
+		len = sizeof(buf);
+
+	if (ffa_feature_console_64bit()) {
+		if (len > FFA_CONSOLE_LOG_64_V1_1_MAX_MSG_LEN)
+			len = FFA_CONSOLE_LOG_64_V1_1_MAX_MSG_LEN;
+		args.a0 = FFA_CONSOLE_LOG_64;
+		reg_size = sizeof(uint64_t);
+	} else {
+		if (len > FFA_CONSOLE_LOG_32_MAX_MSG_LEN)
+			len = FFA_CONSOLE_LOG_32_MAX_MSG_LEN;
+		args.a0 = FFA_CONSOLE_LOG_32;
+		reg_size = sizeof(uint32_t);
+	}
+
+	copy_buf_to_args(&args, buf, len, reg_size);
+	thread_smccc(&args);
+}
+#endif /* CFG_CORE_SEL2_SPMC */
 
 #ifdef CFG_DT
 

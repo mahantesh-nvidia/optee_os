@@ -1254,10 +1254,19 @@ static void assign_mem_granularity(struct memory_map *mem_map)
 	 * SMALL_PAGE_SIZE.
 	 */
 	for  (n = 0; n < mem_map->count; n++) {
-		paddr_t mask = mem_map->map[n].pa | mem_map->map[n].size;
+		struct tee_mmap_region *map = mem_map->map + n;
+		paddr_t mask = map->pa | map->size;
 
-		if (mask & SMALL_PAGE_MASK)
+		EMSG("assign_mem_granularity: [%zu] type=%u pa=%#" PRIxPA
+		     " size=%#zx",
+		     n, map->type, map->pa, map->size);
+
+		if (mask & SMALL_PAGE_MASK) {
+			EMSG("assign_mem_granularity: MISALIGN [%zu] type=%u "
+			     "pa=%#" PRIxPA " size=%#zx mask=%#" PRIxPA,
+			     n, map->type, map->pa, map->size, mask);
 			panic("Impossible memory alignment");
+		}
 
 		if (map_is_tee_ram(mem_map->map + n))
 			mem_map->map[n].region_size = SMALL_PAGE_SIZE;
@@ -1280,6 +1289,15 @@ bool __weak core_mmu_prefer_tee_ram_at_top(paddr_t paddr)
 	return place_tee_ram_at_top(paddr);
 }
 
+static void assign_mem_va_dir_trace_fail(vaddr_t tee_ram_va,
+					 struct memory_map *mem_map,
+					 bool tee_ram_at_top)
+{
+	EMSG("assign_mem_va_dir: final fail tee_ram_va=%#" PRIxVA
+	     " tee_ram_at_top=%d map_count=%zu",
+	     tee_ram_va, (int)tee_ram_at_top, mem_map->count);
+}
+
 static bool assign_mem_va_dir(vaddr_t tee_ram_va, struct memory_map *mem_map,
 			      bool tee_ram_at_top)
 {
@@ -1293,8 +1311,10 @@ static bool assign_mem_va_dir(vaddr_t tee_ram_va, struct memory_map *mem_map,
 	 * tee_ram_va might equals 0 when CFG_CORE_ASLR=y.
 	 * 0 is by design an invalid va, so return false directly.
 	 */
-	if (!tee_ram_va)
+	if (!tee_ram_va) {
+		EMSG("assign_mem_va_dir: fail tee_ram_va==0");
 		return false;
+	}
 
 	/* Clear eventual previous assignments */
 	for (n = 0; n < mem_map->count; n++)
@@ -1315,10 +1335,20 @@ static bool assign_mem_va_dir(vaddr_t tee_ram_va, struct memory_map *mem_map,
 			assert(!(va & (map->region_size - 1)));
 			assert(!(map->size & (map->region_size - 1)));
 			map->va = va;
-			if (ADD_OVERFLOW(va, map->size, &va))
+			if (ADD_OVERFLOW(va, map->size, &va)) {
+				EMSG("assign_mem_va_dir: tee_ram overflow "
+				     "tee_ram_va=%#" PRIxVA " n=%zu type=%u "
+				     "map_sz=%#zx",
+				     tee_ram_va, n, map->type, map->size);
 				return false;
-			if (!core_mmu_va_is_valid(va))
+			}
+			if (!core_mmu_va_is_valid(va)) {
+				EMSG("assign_mem_va_dir: invalid VA after "
+				     "tee_ram tee_ram_va=%#" PRIxVA " n=%zu "
+				     "type=%u end_va=%#" PRIxVA,
+				     tee_ram_va, n, map->type, va);
 				return false;
+			}
 		}
 	}
 
@@ -1344,8 +1374,13 @@ static bool assign_mem_va_dir(vaddr_t tee_ram_va, struct memory_map *mem_map,
 				va = ROUNDDOWN(va, CORE_MMU_PGDIR_SIZE);
 			}
 
-			if (SUB_OVERFLOW(va, map->size, &va))
+			if (SUB_OVERFLOW(va, map->size, &va)) {
+				EMSG("assign_mem_va_dir: SUB_OVERFLOW "
+				     "(tee_ram_at_top) tee_ram_va=%#" PRIxVA
+				     " n=%zu type=%u map_sz=%#zx",
+				     tee_ram_va, n, map->type, map->size);
 				return false;
+			}
 			va = ROUNDDOWN2(va, map->region_size);
 			/*
 			 * Make sure that va is aligned with pa for
@@ -1353,8 +1388,13 @@ static bool assign_mem_va_dir(vaddr_t tee_ram_va, struct memory_map *mem_map,
 			 * pgdir_mask should be == va & pgdir_mask
 			 */
 			if (map->size > 2 * CORE_MMU_PGDIR_SIZE) {
-				if (SUB_OVERFLOW(va, CORE_MMU_PGDIR_SIZE, &va))
+				if (SUB_OVERFLOW(va, CORE_MMU_PGDIR_SIZE,
+						 &va)) {
+					EMSG("assign_mem_va_dir: SUB pgdir "
+					     "(tee_ram_at_top) n=%zu",
+					     n);
 					return false;
+				}
 				va += (map->pa - va) & CORE_MMU_PGDIR_MASK;
 			}
 			map->va = va;
@@ -1374,18 +1414,30 @@ static bool assign_mem_va_dir(vaddr_t tee_ram_va, struct memory_map *mem_map,
 			    va_is_secure != map_is_secure(map)) {
 				va_is_secure = !va_is_secure;
 				if (ROUNDUP_OVERFLOW(va, CORE_MMU_PGDIR_SIZE,
-						     &va))
+						     &va)) {
+					EMSG("assign_mem_va_dir: ROUNDUP pgdir "
+					     "sec n=%zu type=%u",
+					     n, map->type);
 					return false;
+				}
 			} else if (va_is_nex_shared !=
 				   core_mmu_type_is_nex_shared(map->type)) {
 				va_is_nex_shared = !va_is_nex_shared;
 				if (ROUNDUP_OVERFLOW(va, CORE_MMU_PGDIR_SIZE,
-						     &va))
+						     &va)) {
+					EMSG("assign_mem_va_dir: ROUNDUP "
+					     "pgdir nex n=%zu type=%u",
+					     n, map->type);
 					return false;
+				}
 			}
 
-			if (ROUNDUP2_OVERFLOW(va, map->region_size, &va))
+			if (ROUNDUP2_OVERFLOW(va, map->region_size, &va)) {
+				EMSG("assign_mem_va_dir: ROUNDUP2 n=%zu "
+				     "type=%u region_sz=%u va=%#" PRIxVA,
+				     n, map->type, map->region_size, va);
 				return false;
+			}
 			/*
 			 * Make sure that va is aligned with pa for
 			 * efficient pgdir mapping. Basically pa &
@@ -1395,19 +1447,43 @@ static bool assign_mem_va_dir(vaddr_t tee_ram_va, struct memory_map *mem_map,
 				vaddr_t offs = (map->pa - va) &
 					       CORE_MMU_PGDIR_MASK;
 
-				if (ADD_OVERFLOW(va, offs, &va))
+				if (ADD_OVERFLOW(va, offs, &va)) {
+					EMSG("assign_mem_va_dir: ADD offs "
+					     "n=%zu type=%u offs=%#" PRIxVA,
+					     n, map->type, offs);
 					return false;
+				}
 			}
 
 			map->va = va;
-			if (ADD_OVERFLOW(va, map->size, &va))
+			if (ADD_OVERFLOW(va, map->size, &va)) {
+				EMSG("assign_mem_va_dir: ADD map->size "
+				     "n=%zu type=%u map_sz=%#zx va=%#" PRIxVA,
+				     n, map->type, map->size, va);
 				return false;
-			if (!core_mmu_va_is_valid(va))
+			}
+			if (!core_mmu_va_is_valid(va)) {
+				EMSG("assign_mem_va_dir: invalid VA end "
+				     "(!top) n=%zu type=%u end_va=%#" PRIxVA,
+				     n, map->type, va);
 				return false;
+			}
 		}
 	}
 
 	return true;
+}
+
+static bool assign_mem_va_try_dir(vaddr_t tee_ram_va,
+				struct memory_map *mem_map, bool tee_ram_at_top,
+				bool log_final_fail)
+{
+	bool ok = assign_mem_va_dir(tee_ram_va, mem_map, tee_ram_at_top);
+
+	if (!ok && log_final_fail)
+		assign_mem_va_dir_trace_fail(tee_ram_va, mem_map,
+					     tee_ram_at_top);
+	return ok;
 }
 
 static bool assign_mem_va(vaddr_t tee_ram_va, struct memory_map *mem_map)
@@ -1429,20 +1505,33 @@ static bool assign_mem_va(vaddr_t tee_ram_va, struct memory_map *mem_map)
 
 		assert(core_mmu_user_va_range_is_defined());
 		core_mmu_get_user_va_range(&user_va_base, &user_va_size);
-		if (tee_ram_va < (user_va_base + user_va_size))
+		if (tee_ram_va < (user_va_base + user_va_size)) {
+			EMSG("assign_mem_va: tee_ram_va %#" PRIxVA
+			     " overlaps user VA [%#" PRIxVA " %#zx)",
+			     tee_ram_va, user_va_base, user_va_size);
 			return false;
+		}
 	}
 
 	if (IS_ENABLED(CFG_WITH_PAGER)) {
 		bool prefered_dir = core_mmu_prefer_tee_ram_at_top(tee_ram_va);
 
 		/* Try whole mapping covered by a single base xlat entry */
-		if (prefered_dir != tee_ram_at_top &&
-		    assign_mem_va_dir(tee_ram_va, mem_map, prefered_dir))
-			return true;
+		if (prefered_dir != tee_ram_at_top) {
+			if (assign_mem_va_try_dir(tee_ram_va, mem_map,
+						  prefered_dir, false))
+				return true;
+			EMSG("assign_mem_va: pager alt dir failed "
+			     "tee_ram_va=%#" PRIxVA " prefered_top=%d "
+			     "default_top=%d",
+			     tee_ram_va, (int)prefered_dir,
+			     (int)tee_ram_at_top);
+		}
 	}
 
-	return assign_mem_va_dir(tee_ram_va, mem_map, tee_ram_at_top);
+	if (assign_mem_va_try_dir(tee_ram_va, mem_map, tee_ram_at_top, true))
+		return true;
+	return false;
 }
 
 static int cmp_init_mem_map(const void *a, const void *b)

@@ -173,11 +173,15 @@ FUNC _start , :
 	mov	x22, x3
 
 	adr	x0, reset_vect_table
+#if defined(CFG_CORE_SEL2_SPMC) && defined(CFG_FFA_CONSOLE)
+	/* Bring-up: callee-saved x23 free until far below; FFA log after set_sp */
+	mov	x23, x0
+#endif
 	msr	vbar_el1, x0
 	isb
 
 #ifdef CFG_PAN
-	init_pan
+		init_pan
 #endif
 
 	set_sctlr_el1
@@ -361,6 +365,13 @@ clear_nex_bss:
 	mov	w0, #THREAD_CLF_TMP
 	str	w0, [sp, #THREAD_CORE_LOCAL_FLAGS]
 	msr	spsel, #0
+#endif
+
+#if defined(CFG_CORE_SEL2_SPMC) && defined(CFG_FFA_CONSOLE)
+	/* FFA_CONSOLE_LOG via HVC — works before UART / console_init */
+	bl	ffa_console_early_spmc_ping
+	mov	x0, x23
+	bl	ffa_console_early_vbar
 #endif
 
 	/* Enable aborts now that we can receive exceptions */

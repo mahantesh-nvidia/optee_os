@@ -7,6 +7,10 @@ ifeq ($(PLATFORM_FLAVOR),fvp)
 include core/arch/arm/cpu/cortex-armv8-0.mk
 platform-debugger-arm := 1
 endif
+ifeq ($(PLATFORM_FLAVOR),th500)
+include core/arch/arm/cpu/cortex-armv8-0.mk
+platform-debugger-arm := 1
+endif
 ifeq ($(PLATFORM_FLAVOR),juno)
 include core/arch/arm/cpu/cortex-armv8-0.mk
 platform-debugger-arm := 1
@@ -80,11 +84,33 @@ CFG_SHMEM_START  ?= 0x83000000
 CFG_SHMEM_SIZE   ?= 0x00200000
 # DRAM1 is defined above 4G
 $(call force,CFG_CORE_LARGE_PHYS_ADDR,y)
-$(call force,CFG_CORE_ARM64_PA_BITS,36)
+$(call force,CFG_CORE_ARM64_PA_BITS,40)
 CFG_AUTO_MAX_PA_BITS ?= y
 ifeq ($(CFG_SCMI_SCPFW),y)
 $(call force,CFG_SCMI_SCPFW_PRODUCT,fvp)
 endif
+ifeq ($(CFG_CORE_SEL1_SPMC),y)
+CFG_CORE_ASYNC_NOTIF_GIC_INTID ?= 9
+endif
+endif
+
+# NVIDIA TH500 / BF4: same memory layout assumptions as FVP reference port, but
+# PL011 at 0x0c280000 (matches FF-A manifest + ACPI SPCR). No TZCDRAM carve-out.
+ifeq ($(PLATFORM_FLAVOR),th500)
+CFG_MULTI_CORE_HALTING ?= y
+CFG_TEE_CORE_NB_CORE ?= 8
+ifeq ($(CFG_CORE_SEL2_SPMC),y)
+CFG_TZDRAM_START ?= 0x06281000
+CFG_TZDRAM_SIZE  ?= 0x01D80000
+else
+CFG_TZDRAM_START ?= 0x06000000
+CFG_TZDRAM_SIZE  ?= 0x02000000
+endif
+CFG_SHMEM_START  ?= 0x83000000
+CFG_SHMEM_SIZE   ?= 0x00200000
+$(call force,CFG_CORE_LARGE_PHYS_ADDR,y)
+$(call force,CFG_CORE_ARM64_PA_BITS,40)
+CFG_AUTO_MAX_PA_BITS ?= y
 ifeq ($(CFG_CORE_SEL1_SPMC),y)
 CFG_CORE_ASYNC_NOTIF_GIC_INTID ?= 9
 endif

@@ -644,8 +644,11 @@ struct mobj *mobj_ffa_get_by_cookie(uint64_t cookie,
 	uint32_t exceptions = 0;
 	uint16_t offs = 0;
 
-	if (internal_offs >= SMALL_PAGE_SIZE)
+	if (internal_offs >= SMALL_PAGE_SIZE) {
+		EMSG("cookie %#"PRIx64" internal_offs %#x >= page size",
+		     cookie, internal_offs);
 		return NULL;
+	}
 	exceptions = cpu_spin_lock_xsave(&shm_lock);
 	mf = find_in_list(&shm_head, cmp_cookie, cookie);
 	if (mf) {
@@ -681,8 +684,7 @@ struct mobj *mobj_ffa_get_by_cookie(uint64_t cookie,
 		} else {
 			enum mobj_use_case uc = MOBJ_USE_CASE_NS_SHM;
 
-			DMSG("Populating mobj from rx buffer, cookie %#"PRIx64,
-			     cookie);
+			IMSG("FFA retrieve cookie %#"PRIx64, cookie);
 			mf = thread_spmc_populate_mobj_from_rx(cookie, uc);
 		}
 #endif

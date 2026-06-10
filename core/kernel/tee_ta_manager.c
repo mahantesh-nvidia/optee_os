@@ -610,8 +610,10 @@ static TEE_Result tee_ta_init_session(TEE_ErrorOrigin *err,
 	struct tee_ta_session *s = calloc(1, sizeof(struct tee_ta_session));
 
 	*err = TEE_ORIGIN_TEE;
-	if (!s)
+	if (!s) {
+		EMSG("init_session: calloc session OOM TA %pUl", (void *)uuid);
 		return TEE_ERROR_OUT_OF_MEMORY;
+	}
 
 	s->cancel_mask = true;
 	condvar_init(&s->refc_cv);
@@ -622,6 +624,7 @@ static TEE_Result tee_ta_init_session(TEE_ErrorOrigin *err,
 	mutex_lock(&tee_ta_mutex);
 	s->id = new_session_id(open_sessions);
 	if (!s->id) {
+		EMSG("init_session: session id overflow TA %pUl", (void *)uuid);
 		res = TEE_ERROR_OVERFLOW;
 		goto err_mutex_unlock;
 	}
@@ -632,6 +635,10 @@ static TEE_Result tee_ta_init_session(TEE_ErrorOrigin *err,
 	res = tee_ta_init_session_with_context(s, uuid);
 	if (res == TEE_SUCCESS || res != TEE_ERROR_ITEM_NOT_FOUND) {
 		mutex_unlock(&tee_ta_mutex);
+		if (res != TEE_SUCCESS)
+			EMSG("init_session: existing TA ctx path %#"PRIx32
+			     " TA %pUl",
+			     res, (void *)uuid);
 		goto out;
 	}
 
@@ -641,6 +648,10 @@ static TEE_Result tee_ta_init_session(TEE_ErrorOrigin *err,
 		mutex_unlock(&tee_ta_mutex);
 		if (res == TEE_SUCCESS)
 			res = stmm_complete_session(s);
+		if (res != TEE_SUCCESS)
+			EMSG("init_session: STMM SP load/complete %#"PRIx32
+			     " TA %pUl",
+			     res, (void *)uuid);
 
 		goto out;
 	}
@@ -649,14 +660,25 @@ static TEE_Result tee_ta_init_session(TEE_ErrorOrigin *err,
 	res = tee_ta_init_pseudo_ta_session(uuid, s);
 	if (res == TEE_SUCCESS || res != TEE_ERROR_ITEM_NOT_FOUND) {
 		mutex_unlock(&tee_ta_mutex);
+		if (res != TEE_SUCCESS)
+			EMSG("init_session: pseudo-TA %#"PRIx32" TA %pUl",
+			     res, (void *)uuid);
 		goto out;
 	}
 
 	/* Look for user TA */
 	res = tee_ta_init_user_ta_session(uuid, s);
+	if (res != TEE_SUCCESS)
+		EMSG("init_session: user TA ctx init %#"PRIx32" TA %pUl",
+		     res, (void *)uuid);
 	mutex_unlock(&tee_ta_mutex);
-	if (res == TEE_SUCCESS)
+	if (res == TEE_SUCCESS) {
 		res = tee_ta_complete_user_ta_session(s);
+		if (res != TEE_SUCCESS)
+			EMSG("init_session: user TA ldelf/load %#"PRIx32
+			     " TA %pUl",
+			     res, (void *)uuid);
+	}
 
 out:
 	if (!res) {
@@ -719,11 +741,13 @@ TEE_Result tee_ta_open_session(TEE_ErrorOrigin *err, uint32_t *sess_id,
 
 	res = tee_ta_init_session(err, open_sessions, uuid, &s);
 	if (res != TEE_SUCCESS) {
-		DMSG("init session failed 0x%x", res);
+		IMSG("open_session: init_session failed %#"PRIx32" TA %pUl",
+		     res, (void *)uuid);
 		return res;
 	}
 
 	if (!check_params(s, param)) {
+		EMSG("open_session: check_params failed TA %pUl", (void *)uuid);
 		close_session(s, open_sessions);
 		return TEE_ERROR_BAD_PARAMETERS;
 	}
@@ -739,10 +763,16 @@ TEE_Result tee_ta_open_session(TEE_ErrorOrigin *err, uint32_t *sess_id,
 			set_invoke_timeout(s, cancel_req_to);
 			res = ts_ctx->ops->enter_open_session(&s->ts_sess);
 			s->param = NULL;
+			if (res != TEE_SUCCESS)
+				IMSG("open_session: enter_open_session %#"PRIx32
+				     " err_origin=%"PRIu32" TA %pUl",
+				     res, s->err_origin, (void *)uuid);
 		}
 
 		panicked = ctx->panicked;
 		if (panicked) {
+			EMSG("open_session: TA panicked during entry TA %pUl",
+			     (void *)uuid);
 			maybe_release_ta_ctx(ctx);
 			res = TEE_ERROR_TARGET_DEAD;
 		} else {
@@ -753,6 +783,8 @@ TEE_Result tee_ta_open_session(TEE_ErrorOrigin *err, uint32_t *sess_id,
 		tee_ta_clear_busy(ctx);
 	} else {
 		/* Deadlock avoided */
+		IMSG("open_session: TA busy (try_set_busy failed) TA %pUl",
+		     (void *)uuid);
 		res = TEE_ERROR_BUSY;
 		was_busy = true;
 	}
