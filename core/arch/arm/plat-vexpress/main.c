@@ -12,6 +12,7 @@
 #include <drivers/pl011.h>
 #include <drivers/tzc400.h>
 #include <initcall.h>
+#include <io.h>
 #include <keep.h>
 #include <kernel/boot.h>
 #include <kernel/interrupt.h>
@@ -28,6 +29,30 @@
 #include <sm/psci.h>
 #include <stdint.h>
 #include <trace.h>
+
+#if defined(PLATFORM_FLAVOR_th500)
+
+#define PSC_MBOX__MB2_BASE             0x0e830000
+#define PSC_MBOX__MB2_SIZE             0x10000
+#define PSC_MBOX__MB2_IN               0x800
+#define PSC_MBOX__MB2_EXT_CTRL         0x4
+#define PSC_MBOX__MB2_PSC_CTRL         0x8
+#define PSC_MBOX__MB2_OUT              0x1000
+
+#define PSC_FOURCC(a, b, c, d) (((a) << 24U) | ((b) << 16U) | ((c) << 8U) | (d))
+#define PSC_TASK_ID(a, b, c, d) PSC_FOURCC(a, b, c, d)
+#define PSC_MBOX_ATF_TEE_KDK_READ_CMD  PSC_TASK_ID('A', 'T', 'K', 'R')
+
+#define HWRNG_BUF_MAX_BYTES            60
+
+#define MBOX_BUF_NWORDS                16U
+typedef struct {
+       uint32_t data[MBOX_BUF_NWORDS];
+} psc_mailbox_message_t;
+
+#define PSC_MBOX_ACK_TIMEOUT           100000000
+
+#endif
 
 static struct pl011_data console_data __nex_bss;
 static uint16_t console_notif_vm_id __nex_bss;
@@ -85,8 +110,40 @@ void boot_primary_init_intc(void)
 }
 #endif
 
+#if defined(PLATFORM_FLAVOR_th500)
+static bool add_mem_mapping(enum teecore_memtypes type, paddr_t paddr, size_t len)
+{
+       bool ret = true;
+       vaddr_t vaddr;
+
+       vaddr = (vaddr_t)phys_to_virt(paddr, type);
+       if (!vaddr)
+               ret = core_mmu_add_mapping(type, paddr, len);
+
+       if (!ret)
+               panic();
+       return ret;
+}
+
+static void init_mem_mapping(void)
+{
+       static bool init;
+
+       if (!init) {
+               init = true;
+       } else {
+               add_mem_mapping(MEM_AREA_IO_SEC,
+                               PSC_MBOX__MB2_BASE,
+                               PSC_MBOX__MB2_SIZE);
+       }
+}
+#endif
+
 void plat_console_init(void)
 {
+#if defined(PLATFORM_FLAVOR_th500)
+        init_mem_mapping();
+#endif
 	pl011_init(&console_data, CONSOLE_UART_BASE, CONSOLE_UART_CLK_IN_HZ,
 		   CONSOLE_BAUDRATE);
 	register_serial_console(&console_data.chip);
@@ -320,4 +377,74 @@ static TEE_Result init_callout_service(void)
 }
 
 nex_early_init(init_callout_service);
+#endif
+
+#if defined(PLATFORM_FLAVOR_th500)
+
+/* Send a MBOX message. */
+static void psc_send_mbox_msg(uint32_t arg0, uint32_t arg1, uint32_t arg2)
+{
+       struct io_pa_va base = { .pa = PSC_MBOX__MB2_BASE };
+
+       base.va = io_pa_or_va_secure(&base);
+
+       io_write32(base.va + PSC_MBOX__MB2_IN, arg0);
+       io_write32(base.va + PSC_MBOX__MB2_IN + 4, arg1);
+       io_write32(base.va + PSC_MBOX__MB2_IN + 8, arg2);
+       dsb();
+       io_write32(base.va + PSC_MBOX__MB2_EXT_CTRL, 1);
+}
+
+/* Wait for MBox ACK. */
+static int psc_recv_mbox_ack(psc_mailbox_message_t *msg)
+{
+       uint32_t valid = 0, loop = 0, timeout = PSC_MBOX_ACK_TIMEOUT;
+       struct io_pa_va base = { .pa = PSC_MBOX__MB2_BASE };
+       uint32_t data_idx;
+
+       if (!msg)
+               return -1;
+
+       base.va = io_pa_or_va_secure(&base);
+
+       while (0x1U != valid && loop++ < timeout) {
+               valid = io_read32(base.va + PSC_MBOX__MB2_PSC_CTRL);
+               valid = valid & 0x1U;
+       }
+       if (loop == PSC_MBOX_ACK_TIMEOUT)
+               IMSG("PSC: mailbox ACK timeout\n");
+
+       for (data_idx = 0; data_idx < MBOX_BUF_NWORDS; data_idx++) {
+               msg->data[data_idx] =
+                       io_read32(base.va + PSC_MBOX__MB2_OUT +
+                                 (0x4U * data_idx));
+       }
+
+       /* Cleanup. */
+       dsb();
+       io_write32(base.va + PSC_MBOX__MB2_EXT_CTRL, 0x10);
+
+       return (loop >= PSC_MBOX_ACK_TIMEOUT) ? -1 : 0;
+}
+
+TEE_Result tee_otp_get_hw_unique_key(struct tee_hw_unique_key *hwkey)
+{
+       psc_mailbox_message_t msg = { 0U };
+
+       if (hwkey == NULL)
+               return TEE_ERROR_NO_DATA;
+
+       psc_send_mbox_msg(PSC_MBOX_ATF_TEE_KDK_READ_CMD, 0, 0);
+
+       if (psc_recv_mbox_ack(&msg)) {
+               EMSG("TEE_KDK timeout\n");
+               return TEE_ERROR_GENERIC;
+       }
+
+        /* Copy out TEE_KDK */
+       memcpy(hwkey->data, &msg.data[1], sizeof(hwkey->data));
+       memset(&msg, 0, sizeof(psc_mailbox_message_t));
+
+       return TEE_SUCCESS;
+}
 #endif
